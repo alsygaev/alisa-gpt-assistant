@@ -8,6 +8,12 @@
 
 [Все спецификации](openspec/README.md) · [Архитектура](openspec/changes/recreate-alisa-voice/design.md) · [Задачи](openspec/changes/recreate-alisa-voice/tasks.md) · [План приёмки](openspec/changes/recreate-alisa-voice/acceptance.md) · [Результаты проверки эталона](openspec/changes/recreate-alisa-voice/evidence/verification.md)
 
+## Приложение для Android
+
+[Скачать APK для Android 8.0+](https://github.com/alsygaev/alisa-gpt-assistant/releases/tag/android-v1.0.0) · [Инструкция и снимки экрана](android/README.md) · [OpenSpec для Android](openspec/changes/android-remote/specs/android-remote/spec.md)
+
+Приложение **Alisa GPT** управляет уже настроенной Станцией Native по локальной сети. Введите адрес колонки и восьмизначный код сопряжения. Со смартфона можно открывать и закрывать разговоры, переключать и переименовывать чаты, выбирать голос и подсветку. Для знакомства без Станции есть деморежим. Первичная установка на колонку и вход в ChatGPT выполняются через ПК.
+
 ## Как должен работать ассистент
 
 Для каждой колонки выбирают один из двух режимов. В обоих пользователь говорит в микрофон Станции и слышит ответ через её динамик. Для разговора нужны интернет и доступ к ChatGPT Voice. В эталоне владелец [входит в аккаунт через браузер](openspec/changes/recreate-alisa-voice/specs/account-session/spec.md) без отдельного API-ключа.

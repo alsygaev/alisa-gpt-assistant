@@ -11,3 +11,8 @@ __pycache__/
 **/browser-profile/
 **/state/
 **/backups/
+
+*.jks
+*.p12
+*.keystore
+*.apk

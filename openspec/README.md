@@ -2,7 +2,11 @@
 
 **Эталон для Alisa GPT Assistant — Alisa Voice 0.3.12.** Зафиксирован [коммит a0850352](https://github.com/rison1337/Alisa-ChatGPT-voice-assistant/tree/a0850352a1ad289e318019927ffba51de6da6953) репозитория `rison1337/Alisa-ChatGPT-voice-assistant`. Все документы описывают один срез кода.
 
-В комплекте 10 спецификаций, 46 требований, 148 сценариев и 48 задач. Реализация находится в [корне репозитория](../README.md). Изменение активно. В [отчёте об испытаниях](../docs/testing.md) приведены текущие результаты и ограничения стенда.
+В изменении `recreate-alisa-voice` 10 спецификаций, 46 требований, 148 сценариев и 48 задач. Реализация находится в [корне репозитория](../README.md). Изменение активно. В [отчёте об испытаниях](../docs/testing.md) приведены текущие результаты и ограничения стенда.
+
+## Пульт Android
+
+В отдельном изменении [android-remote](changes/android-remote/proposal.md) описано приложение Android для управления через локальный API Native. Для него добавлены [четыре требования](changes/android-remote/specs/android-remote/spec.md), [проектирование](changes/android-remote/design.md), [задачи](changes/android-remote/tasks.md) и [результаты испытаний](../android/testing.md). Для проверки всего проекта выполните `openspec validate --all --strict --no-interactive`.
 
 ## С чего начать
 
