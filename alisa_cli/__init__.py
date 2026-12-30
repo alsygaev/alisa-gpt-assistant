@@ -1,7 +1,7 @@
 """Alisa GPT Assistant. Runtime adapters are assembled from a pinned Git tree."""
 from pathlib import Path
 
-__version__ = "0.3.12"
+__version__ = "0.3.13"
 REPOSITORY = "alsygaev/alisa-gpt-assistant"
 PROJECT = Path(__file__).resolve().parents[1]
 DEVELOPMENT = (PROJECT / "tools" / "prepare.py").is_file()

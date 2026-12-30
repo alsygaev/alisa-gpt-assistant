@@ -1,0 +1,62 @@
+{
+  "START-WINDOWS.cmd": [
+    "02246b9aed39b2cbd875c1ade3171d2c220eac0a3b9dda82d2e62d80d7dd10fc",
+    "b0b7b5f0482770bb55df50eaec4991be59f6c709e80517d5f778ba839fe92d2f"
+  ],
+  "alisa_cli/accounts.py": [
+    "51775a4dc704f763ee55b6cfba3f47f9351cc51a3fc69259bcc2d4bfb1f3dc30",
+    "fa1f976e92352be019a88a117ac8e815c3dd24d7df26fb5d9e02480362b4c623"
+  ],
+  "alisa_cli/app_install.py": [
+    "2dc02aa261a4aef6033b74f935c73c47c65cd918af8be8c43424ddb94a1b5202",
+    "cdfdd18f9e3215a7925dc3cc34f09e4466a70ed33381b0fade13c1c297de0b9a"
+  ],
+  "alisa_cli/storage.py": [
+    "413980d200fe97158dd02b7e356f3c248b3c04128f14132e8b959e286e7d2961",
+    "3f4a178f020a4136853ade86f494988342401fd64cc1d0124cdca99bb626cbff"
+  ],
+  "alisa_cli/ui.py": [
+    "174f6b97b8784cb24452bcb313f5b780b9fd2ef58d223cf933bcaf275b9a469c",
+    "9a099517c6430730d2e9e7eaaea76cebfd422433df288f088e0867ab84a8b914"
+  ],
+  "alisa_cli/updates.py": [
+    "636a02ddfa2b55d8846841d0a9bcbe21ca089143bcb3d59be686b05bb5e3e466",
+    "ac89a609734c7f6101e4342be822b21cb37e60555eaddc5cc1cea6ccb9f1befe"
+  ],
+  "alisa_cli/vless.py": [
+    "a9bcf475625e6defc9c472b792f80ed32c62052d3182d3521ace40e68c79cee8",
+    "ce9d3957fe55e386a1202dd484a6cf7772dcb0570aa6b0230a492b2f63e939aa"
+  ],
+  "alisa_cli/vpn.py": [
+    "aed2bdb30eb936fa5be759d0451af064c35fdf546fd8ed05e52877b26948bdb2",
+    "aaf43f7c4972836fed285a68485cac5bbec68afa48f7a008716314cea965cbff"
+  ],
+  "alisa_cli/win_browser.py": [
+    "40bffe943949ef6ecb9e7009f4adb6903c09485ff08a9bb0ff109fcb700a8831",
+    "4cf92522997bc543ac55aec44de4e0345da2100a04dedb885e88c7a07e1fb7b5"
+  ],
+  "alisa_cli/windows.py": [
+    "33a3d74c36d3f464adb9f4444a87615d690aad9343f23436d84e05a3ad40a53b",
+    "400c4fe532dd8363587a405c287425aebbcac7e0e88a6707eb78aaf1c62fc197"
+  ],
+  "alisa_cli/winssh.py": [
+    "3e830c0f38145ee3a102dff3246f189ae1db9babc529085d96fc9e95983cb884",
+    "ed58bc4dce18e242dc8d6b9804ff981b3c4f79fa6d95364b89b990ade0c8d024"
+  ],
+  "scripts/update_worker.py": [
+    "7c9427ecdfff0833b55f9dd93ed90083c41089d23800af453600ab7183ad5e55",
+    "8401a34cec3fc28e1a2c7cd5ce3a2da1edc6fa55a2f026a491c51e7311b56023"
+  ],
+  "station/vpn.sh": [
+    "e307db3a166912b3a1826e8bf0c28da58828e59271a9ee9284494ae3f43b0870",
+    "1d2cd7225a5523170660b893e092b4665718ae882971af2e989c41b435ff13cc"
+  ],
+  "windows/install.py": [
+    "6b7f50f938ade2d4f187972236041b6fe233fbce9884ae8677bfa6d481eb21d0",
+    "50b7a65df9b4e468baff89bc1f6fd1595eaf733864a1cd54ffcaf025872f668f"
+  ],
+  "windows/launcher.py": [
+    "a5806417fb3c01edd3415477f654a5cbb38715e13037c9d2f1367bbf84b804c8",
+    "f0d0393ef8d78f8a609ec3ccbd64a220f74156bf580b3f9b3143cc502fca7c34"
+  ]
+}

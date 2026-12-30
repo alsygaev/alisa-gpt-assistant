@@ -1,0 +1,22 @@
+{
+  "tests/test_vpn_startup.py": [
+    "3b8ce402a68d7a98c39e268501e0a0a88a656e9c30d3270ceaf37b7bdf941f39",
+    "a73021f9e2d88c212ac8074f4c88abf9fb235a73faf00c5e5f937165f8c457d6"
+  ],
+  "windows/tests/test_launcher.py": [
+    "33f4ab8393fc61283ff9a161ebde0f0c101046a060bfa7013dd55243674b0d8a",
+    "35883f7b8eda13bf55034a4c6e7c6ca8cd43edc3fe8ddc5a303963bcdfa4c34d"
+  ],
+  "windows/tests/test_native_host.py": [
+    "37aa964aeab08dfa7debcc27ee54b6ff4f035617fe9828b1ffd36d7bac453ac1",
+    "4ba801672a8dae703be6b95f7536bae817952c9c4117d744c3bdf28e4318e336"
+  ],
+  "windows/tests/test_update_worker.py": [
+    "e07d3ee2e65fc200439e012514d01bf6eb44c38f9f6f13bff738c51b78f6ea72",
+    "f57524d8e06427cd70275067a735e290582bfee4f0b3f3f043db6db6f7ed43d5"
+  ],
+  "windows/tests/test_windows_login.py": [
+    "57fccafa869fb34fcceaec3b2ed765eeb8c7b35d863b46a8b7a7489848d104e6",
+    "bf8991e9c781e3ab482116b5f450d68b35c77bf7869733c53d5d99c4d68e2981"
+  ]
+}

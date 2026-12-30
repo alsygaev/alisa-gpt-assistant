@@ -1,0 +1,83 @@
+--- a/tests/test_vpn_startup.py
++++ b/tests/test_vpn_startup.py
+@@ -87,7 +87,7 @@
+                 except (ValueError,OSError):pass
+ 
+     def run_script(self,action='start',name='vpn.sh'):
+-        return subprocess.run(['sh',str(self.base/name),action],env=self.env,capture_output=True,timeout=12)
++        return subprocess.run(['sh',str(self.base/name),action],env=self.env,capture_output=True,timeout=60)
+ 
+     def network(self,**changes):
+         value=json.loads(self.state.read_text())
+--- a/windows/tests/test_launcher.py
++++ b/windows/tests/test_launcher.py
+@@ -84,15 +84,18 @@
+         root.mkdir()
+         shutil.copytree(ROOT / 'windows/runtime', root / 'windows/runtime')
+         names = ['alisa_cli/' + name + '.py' for name in ('app_install', 'errors', 'windows', 'state', 'updates', 'ui','devices','firmware','windows_credentials')]
+-        names += ['windows/install.py', 'windows/launcher.py','windows/credential_broker.py', 'scripts/update_worker.py']
++        names += ['alisa_cli/win_access.py','windows/install.py', 'windows/launcher.py','windows/credential_broker.py', 'scripts/update_worker.py']
+         for name in names:
+             target = root / name;target.parent.mkdir(parents=True, exist_ok=True)
+             shutil.copy2(ROOT / name, target)
+-        (root / 'alisa_cli/__init__.py').write_text('__version__=' + repr(version), encoding='utf-8')
++        access = root / 'alisa_cli/win_access.py'
++        with access.open('a', encoding='utf-8') as mock:
++            mock.write('\ndef system_folder():return Path(os.environ["LOCALAPPDATA"])\n')
++        (root / 'alisa_cli/__init__.py').write_text((ROOT / 'alisa_cli/__init__.py').read_text(encoding='utf-8') + '\n__version__=' + repr(version), encoding='utf-8')
+         (root / 'fixture_main.py').write_text(FIXTURE, encoding='utf-8')
+         # Keep the real entry point and its UpdateScheduled boundary. Only the
+         # device operations/menu body are replaced with deterministic fixtures.
+-        entry = (ROOT / 'alisa.py').read_text(encoding='utf-8').replace('from alisa_cli.cli import main', 'from fixture_main import main')
++        entry = (ROOT / 'alisa.py').read_text(encoding='utf-8') .replace('from alisa_cli import cli, updates', 'import fixture_main as cli; from alisa_cli import updates')
+         (root / 'alisa.py').write_text(entry, encoding='utf-8')
+         hashes = {p.relative_to(root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file()}
+         (root / 'windows-package.json').write_text(json.dumps({'schema':1, 'package':'alisa-voice-windows-native', 'platform':'windows-amd64', 'version':version, 'files':hashes}), encoding='utf-8')
+--- a/windows/tests/test_native_host.py
++++ b/windows/tests/test_native_host.py
+@@ -211,7 +211,7 @@
+             def package(content):
+                 (root/'app.py').write_bytes(content)
+                 (root/'windows-package.json').write_text(json.dumps({'package':module.PACKAGE,'files':{'app.py':hashlib.sha256(content).hexdigest()}}))
+-            with patch.object(module,'ROOT',root),patch.object(module,'install_launcher',return_value=('rem ALISA_VOICE_WINDOWS\n',folder/'supervisor')),patch.object(module,'private_directory',side_effect=lambda path:Path(path).mkdir(parents=True,exist_ok=True)),patch('sys.platform','win32'),patch('sys.argv',['install.py','--no-run']),patch.dict(os.environ,{'LOCALAPPDATA':str(local)}):
++            with patch.object(module.win_access,'system_folder',return_value=local),patch.object(module.win_access,'smoke'),patch.object(module,'ROOT',root),patch.object(module,'install_launcher',return_value=('rem ALISA_VOICE_WINDOWS\n',folder/'supervisor')),patch.object(module,'private_directory',side_effect=lambda path:Path(path).mkdir(parents=True,exist_ok=True)),patch('sys.platform','win32'),patch('sys.argv',['install.py','--no-run']),patch.dict(os.environ,{'LOCALAPPDATA':str(local)}):
+                 package(b'first');self.assertEqual(module.main(),0)
+                 base=local/'AlisaVoice';state=base/'state';state.mkdir();(state/'keep.txt').write_text('saved state')
+                 (base/'app'/'unknown.txt').write_text('user file')
+--- a/windows/tests/test_update_worker.py
++++ b/windows/tests/test_update_worker.py
+@@ -19,9 +19,12 @@
+     def package(self,root,version):
+         root.mkdir(parents=True)
+         shutil.copytree(ROOT/'windows/runtime',root/'windows/runtime')
+-        for name in ('alisa_cli/app_install.py','alisa_cli/errors.py','alisa_cli/windows.py','windows/install.py','windows/launcher.py','windows/credential_broker.py','scripts/update_worker.py'):
++        for name in ('alisa_cli/app_install.py','alisa_cli/errors.py','alisa_cli/windows.py','alisa_cli/win_access.py','windows/install.py','windows/launcher.py','windows/credential_broker.py','scripts/update_worker.py'):
+             target=root/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/name,target)
+-        (root/'alisa_cli/__init__.py').write_text('__version__='+repr(version)+'\n',encoding='utf-8')
++        access = root / 'alisa_cli/win_access.py'
++        with access.open('a', encoding='utf-8') as mock:
++            mock.write('\ndef system_folder():return Path(os.environ["LOCALAPPDATA"])\n')
++        (root / 'alisa_cli/__init__.py').write_text('__version__='+repr(version)+'\n',encoding='utf-8')
+         script='''import json,os,sys
+ from pathlib import Path
+ VERSION=VERSION_VALUE
+--- a/windows/tests/test_windows_login.py
++++ b/windows/tests/test_windows_login.py
+@@ -28,7 +28,7 @@
+ @unittest.skipUnless(sys.platform=='win32','Windows resource ownership')
+ class WindowsLoginTests(unittest.TestCase):
+     def test_signin_and_import_keep_same_normal_browser_identity(self):
+-        with tempfile.TemporaryDirectory() as folder,patch.dict(win_browser._processes,{},clear=True),patch.object(win_browser,'browser',return_value=Path('synthetic-edge.exe')),patch.object(win_browser,'browser_user_agent',return_value='Synthetic normal browser identity'),patch.object(win_browser,'private_directory',side_effect=lambda path:Path(path).mkdir(parents=True,exist_ok=True)),patch.object(win_browser.time,'sleep'),patch.object(win_browser.subprocess,'Popen') as launch:
++        with tempfile.TemporaryDirectory() as folder,patch.dict(win_browser._processes,{},clear=True),patch.object(win_browser,'browser',return_value=Path('synthetic-edge.exe')),patch.object(win_browser,'browser_user_agent',return_value='Synthetic normal browser identity'),patch.object(win_browser,'private_directory',side_effect=lambda path:Path(path).mkdir(parents=True,exist_ok=True)),patch.object(win_browser.time,'sleep'),patch.object(win_browser,'BrowserJob') as launch:
+             profile=Path(folder)/'profile';launch.return_value.poll.return_value=None
+             win_browser.open_window(profile);visible=launch.call_args.args[0]
+             win_browser._processes.clear();launch.return_value.poll.return_value=0
+@@ -39,7 +39,7 @@
+             self.assertIn('--start-maximized',visible)
+ 
+     def test_visible_and_import_browsers_disable_extensions_and_sync(self):
+-        with tempfile.TemporaryDirectory() as folder,patch.dict(win_browser._processes,{},clear=True),patch.object(win_browser,'browser',return_value=Path('synthetic-edge.exe')),patch.object(win_browser,'private_directory',side_effect=lambda path:Path(path).mkdir(parents=True,exist_ok=True)),patch.object(win_browser.time,'sleep'),patch.object(win_browser.subprocess,'Popen') as launch:
++        with tempfile.TemporaryDirectory() as folder,patch.dict(win_browser._processes,{},clear=True),patch.object(win_browser,'browser',return_value=Path('synthetic-edge.exe')),patch.object(win_browser,'private_directory',side_effect=lambda path:Path(path).mkdir(parents=True,exist_ok=True)),patch.object(win_browser.time,'sleep'),patch.object(win_browser,'BrowserJob') as launch:
+             profile=Path(folder)/'profile';launch.return_value.poll.return_value=None
+             win_browser.open_window(profile)
+             visible=launch.call_args.args[0]

@@ -23,7 +23,7 @@ menus runtime ssh ssh_setup storage ui uninstall updates vless voice_probe vpn w
 windows windows_credentials winssh
 """.split())
 # This list is also the boundary for local files in an offline distribution.
-LOCAL = set("cli state firmware devices contracts install verification workflows doctor network __init__".split())
+LOCAL = set("cli state firmware devices contracts install verification workflows doctor network grpc vpn_switch login_proxy win_process win_access __init__".split())
 
 
 def git(repo, *args):
@@ -88,6 +88,33 @@ def extract(repo, destination, tests):
             raise RuntimeError("Не удалось прочитать объекты Git")
 
 
+def apply_overlay(dest, fixtures=False):
+    folder = BASE / "tools/overlays"
+    name = "fixtures" if fixtures else "mini2"
+    hashes = json.loads((folder / (name + ".json")).read_bytes())
+    if fixtures and not all(path.startswith(("tests/", "windows/tests/")) for path in hashes):
+        raise RuntimeError("Попытка изменить приложение в тестовом наборе")
+
+    def check(index):
+        for name, pair in hashes.items():
+            path = dest / name
+            if (not path.is_file() or path.is_symlink() or
+                    hashlib.sha256(path.read_bytes()).hexdigest() != pair[index]):
+                raise RuntimeError(f"Контрольная сумма адаптера {name} не совпала (этап {index})")
+
+    check(0)
+    subprocess.run(["git", "apply", "--no-index", "--whitespace=nowarn",
+                    str(folder / (name + ".patch"))], cwd=dest, check=True)
+    if fixtures:
+        check(1)
+        return
+    launcher = dest / "START-WINDOWS.cmd"
+    launcher.write_bytes(launcher.read_bytes().replace(b"\r\n", b"\n"))
+    check(1)
+    launcher.write_bytes(launcher.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    return {name: hashlib.sha256((dest / name).read_bytes()).hexdigest() for name in hashes}
+
+
 def populate(repo, dest, tests=False):
     extract(repo, dest, tests)
     for name in sorted(LOCAL):
@@ -95,13 +122,9 @@ def populate(repo, dest, tests=False):
         shutil.copyfile(BASE / rel, dest / rel)
     for name in ("alisa.py", "NOTICE.md", "alisa_cli/models.json"):
         shutil.copyfile(BASE / name, dest / name)
-    # The update adapter must never install a release of a different application.
-    adapter = dest / "alisa_cli/updates.py"
-    original = adapter.read_text(encoding="utf-8")
-    old = "REPOSITORY = 'rison1337/Alisa-ChatGPT-voice-assistant'"
-    if original.count(old) != 1:
-        raise RuntimeError("Изменился контракт источника обновлений")
-    adapter.write_text(original.replace(old, f"REPOSITORY = '{REPOSITORY}'"), encoding="utf-8")
+    if tests:
+        apply_overlay(dest, fixtures=True)
+    modified = apply_overlay(dest)
     manifest = json.loads((dest / "assets/native/manifest.json").read_bytes())
     if manifest["revision"] != 14 or len(manifest["files"]) != 29:
         raise ValueError("Неверная ревизия компонентов")
@@ -110,7 +133,7 @@ def populate(repo, dest, tests=False):
             raise ValueError(f"Повреждён компонент {path}")
     (dest / "runtime.json").write_text(json.dumps({
         "version": __version__, "revision": PIN, "source": REMOTE, "native": 14,
-        "audio_pipeline": 5, "updates": REPOSITORY,
+        "audio_pipeline": 5, "updates": REPOSITORY, "modified": modified,
     }, indent=2) + "\n", encoding="utf-8")
 
 

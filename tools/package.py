@@ -1,5 +1,6 @@
 """Build offline packages without reading the user's runtime or profile folders."""
 import argparse
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -41,8 +42,15 @@ def windows_runtime(stage, cache):
     shutil.rmtree(stage / "build")
     if not (stage / "windows/runtime/python.exe").is_file():
         raise ValueError("Нет встроенного Python")
-    launcher = stage / "START-WINDOWS.cmd"
-    launcher.write_bytes(launcher.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+
+
+def metadata(entry):
+    entry.mtime = 0
+    entry.uid = entry.gid = 0
+    entry.uname = entry.gname = ""
+    entry.mode = 0o755 if entry.isdir() or entry.mode & 0o111 else 0o644
+    entry.pax_headers = {}
+    return entry
 
 
 def package(repo, windows, cache):
@@ -79,10 +87,16 @@ def package(repo, windows, cache):
         if windows:
             with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as out:
                 for file in [*files, manifest]:
-                    out.write(root / file, name + "/" + file)
+                    info = zipfile.ZipInfo(name + "/" + file)
+                    info.create_system = 3
+                    info.external_attr = 0o100644 << 16
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    with (root / file).open("rb") as src, out.open(info, "w") as dst:
+                        shutil.copyfileobj(src, dst)
         else:
-            with tarfile.open(archive, "w:gz") as out:
-                out.add(root, arcname=name)
+            with gzip.GzipFile(archive, "wb", mtime=0) as stream:
+                with tarfile.open(fileobj=stream, mode="w") as out:
+                    out.add(root, arcname=name, filter=metadata)
         output = DIST / archive.name
         checksum = sha(archive)
         archive.replace(output)

@@ -1,5 +1,6 @@
 """Read back both release formats and exercise the Linux launcher in a fresh HOME."""
 from pathlib import Path
+import json
 import os
 import subprocess
 import sys
@@ -30,6 +31,14 @@ def check(platform, filename):
         else:
             required.update(["assets/vpn/linux-amd64/xray", "scripts/release.py",
                              "engines/bridge/build/packet_playback.so"])
+        required.update({"alisa_cli/" + name + ".py" for name in
+                         ("win_access", "win_process", "vpn_switch", "grpc", "login_proxy")})
+        modified = json.loads((payload / "runtime.json").read_bytes())["modified"]
+        for path, digest in modified.items():
+            if platform != "windows-amd64" and path.startswith(("windows/", "START-WINDOWS")):
+                continue
+            if manifest["files"].get(path) != digest:
+                raise RuntimeError(f"Контрольная сумма адаптера {path} не совпадает")
         if not required.issubset(manifest["files"]):
             raise RuntimeError("Отсутствуют компоненты: " + str(required.difference(manifest["files"])))
         print(platform, len(manifest["files"]), "SHA-256 OK")

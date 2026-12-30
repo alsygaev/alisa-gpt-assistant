@@ -9,6 +9,9 @@ sys.dont_write_bytecode = True
 
 def launch(args):
     from alisa_cli import __version__, DEVELOPMENT, ROOT
+    if sys.platform == "win32" and not DEVELOPMENT:
+        from alisa_cli.win_access import profile_base
+        profile_base()
     if args == ["--version"]:
         print(__version__)
         return 0

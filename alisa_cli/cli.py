@@ -60,8 +60,12 @@ def start_mode(config, foreground=False):
         policy = config["vpn"]
         if policy.get("required") and not policy.get("enabled"):
             raise RuntimeError("Обязательный VPN отключён. Прямой запуск запрещён.")
-        if policy.get("enabled") and not vpn.operate(config, "status")["running"]:
-            vpn.operate(config, "start")
+        if policy.get("enabled"):
+            health = vpn.operate(config, "status")
+            if not health["running"]:
+                health = vpn.operate(config, "start")
+            if health.get("https_ok") is False:
+                raise RuntimeError(health["message"] + " Прямой запуск запрещён.")
     return runtime.start(config, foreground=foreground)
 
 

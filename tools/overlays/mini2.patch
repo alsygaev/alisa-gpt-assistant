@@ -1,0 +1,851 @@
+--- a/START-WINDOWS.cmd
++++ b/START-WINDOWS.cmd
+@@ -2,9 +2,11 @@
+ setlocal
+ chcp 65001 >nul
+ set PYTHONUTF8=1
+-"%~dp0windows\runtime\python.exe" -X utf8 "%~dp0windows\install.py" %*
++"%~dp0windows\runtime\python.exe" -B -X utf8 "%~dp0windows\install.py" %*
++set "rc=%errorlevel%"
+ if errorlevel 1 (
+     echo.
+     echo Installation stopped. Check the error message above.
+-    pause
++    if "%~1"=="" pause
+ )
++exit /b %rc%
+--- a/alisa_cli/accounts.py
++++ b/alisa_cli/accounts.py
+@@ -6,7 +6,9 @@
+ from .runtime import NATIVE,TOOLS,stop,status,bridge_env
+ from .login_browser import close_profile,open_window,SignInWatcher
+ from .dependencies import require_login_tools
+-from . import ui
++from . import ui, login_proxy
++from .app_install import exclusive_lock
++from .state import private_directory
+ 
+ REFRESH_ERRORS={
+     'login_required':'ChatGPT не вернул токен входа. Повторите вход в браузере.',
+@@ -66,45 +68,105 @@
+         with contextlib.suppress(Exception):
+             station.run('if [ -d '+remote+' ]; then rm -f '+staged+' '+staged+'.new && rmdir '+remote+'; fi',check=False,timeout=8)
+ 
+-def install_session(config,candidate,destination):
+-    station=Station(config);raw=candidate.read_bytes();new=json.loads(raw)
+-    verified=verify_session(station,raw)
+-    previous=station.run('cat '+NATIVE+'/state/web-session.json',check=False)
+-    old=json.loads(previous.stdout) if previous.returncode==0 else {}
+-    was_running=status(config).get('agent_connected',False)
+-    if was_running:stop(config)
+-    if old.get('account_id')!=new.get('account_id'):archive_settings(station)
+-    station.put(NATIVE+'/state/web-session.json',verified)
+-    write_private(destination,verified)
+-    if was_running:
+-        from .runtime import start
+-        start(config)
++def install_session(config,candidate,destination,tunnel=None):
++    from .runtime import start
++    station=Station(config)
++    verified=verify_session(station,candidate.read_bytes())
++    login_proxy.check_tunnel(tunnel)
++    new=json.loads(verified)
++    session=NATIVE+'/state/web-session.json'
++    settings=NATIVE+'/state/settings.json'
++    previous=station.run('cat '+session,check=False)
++    if previous.returncode:station.run('test ! -e '+session)
++    old=json.loads(previous.stdout) if not previous.returncode else {}
++    changed=old.get('account_id')!=new.get('account_id')
++    local=destination.read_bytes() if destination.exists() else None
++    running=status(config).get('agent_connected',False)
++    if running:stop(config)
++    snapshot=None
++    touched=False
++    try:
++        if changed:
++            snapshot=station.run('cat '+settings,check=False)
++            if snapshot.returncode:station.run('test ! -e '+settings)
++            archive_settings(station)
++        login_proxy.check_tunnel(tunnel)
++        touched=True
++        station.put(session,verified)
++        write_private(destination,verified)
++        login_proxy.check_tunnel(tunnel)
++        if running:start(config)
++    except BaseException:
++        try:
++            if touched:
++                if previous.returncode:station.run('rm -f '+session)
++                else:station.put(session,previous.stdout)
++                if local is None:destination.unlink(missing_ok=True)
++                elif not destination.exists() or destination.read_bytes()!=local:write_private(destination,local)
++            if snapshot is not None and not snapshot.returncode:station.put(settings,snapshot.stdout)
++            if running:start(config)
++        except Exception:
++            raise RuntimeError('Вход прерван. Не удалось подтвердить откат сессии, проверьте native status.') from None
++        raise
++
++
++@contextlib.contextmanager
++def promote(profile,canonical,folder):
++    archive=None
++    if canonical.exists():
++        archive=folder/'account-history'/('browser-'+str(time.time_ns()))
++        private_directory(archive.parent)
++        canonical.rename(archive)
++    moved=False
++    try:
++        profile.rename(canonical)
++        moved=True
++        yield
++    except BaseException:
++        if moved:canonical.rename(profile)
++        if archive:archive.rename(canonical)
++        raise
++
+ 
+ def login(config,change=False):
+     require_login_tools()
+     native=config['mode']=='native';folder=HOME/config['mode']
+     profile=folder/'browser-profile' if native else HOME/'bridge/runtime/browser-profile'
+     destination=folder/'session.json';folder.mkdir(parents=True,exist_ok=True,mode=0o700)
++    if not native:return login_locked(config,change,native,folder,profile,destination)
++    private_directory(folder)
++    with exclusive_lock(folder/'.login.lock','Уже выполняется вход в этом профиле.'):
++        return login_locked(config,change,native,folder,profile,destination)
++
++
++def login_locked(config,change,native,folder,profile,destination):
+     canonical=profile
+     if change:profile=folder/('login-profile-'+str(time.time_ns()))
+     candidate=folder/('.login-candidate-'+str(time.time_ns())+'.json')
+     tunnel=None;proxy=None;bridge_was_running=False
+-    if native and config['vpn'].get('enabled'):
+-        station=Station(config)
+-        if station.run(TOOLS+'/vpn.sh status',check=False).returncode:raise RuntimeError('Для входа сначала запустите VLESS')
+-        with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+-        tunnel=station.forward_local(port)
+-        proxy='socks5://127.0.0.1:'+str(port)
+-        time.sleep(.5)
+-        if tunnel.poll() is not None:raise RuntimeError('Не удалось открыть локальный канал входа через VLESS')
+-    try:
++    opened=False
++    try:
++        if native and sys.platform=='win32':
++            from .win_browser import profile_pid
++            if profile_pid(canonical):raise RuntimeError('Отдельный профиль уже занят.')
++            from .win_process import profile_free
++            profile_free(canonical)
++        if native and (config['vpn'].get('enabled') or config['vpn'].get('required')):
++            tunnel,proxy=login_proxy.connect(Station(config))
+         if not native:
+             bridge_was_running=status(config).get('phase')=='running'
+             if bridge_was_running:stop(config)
+         ui.note('Войдите в ChatGPT в обычном окне Chromium. Сессия сохранится автоматически; пароль вводится только на сайте.')
+         open_window(profile,proxy)
+-        ui.wait_until('Войдите в нужный аккаунт в открытом окне браузера.',SignInWatcher(profile,require_page=not native))
++        opened=True
++        watcher=SignInWatcher(profile,require_page=not native)
++        def ready():
++            login_proxy.check_tunnel(tunnel)
++            return watcher()
++        ui.wait_until('Войдите в нужный аккаунт в открытом окне браузера.',ready)
+         close_profile(profile)
++        opened=False
++        login_proxy.check_tunnel(tunnel)
+         ui.note('Проверяю вход и сохраняю сессию…')
+         argv=[sys.executable,str(ROOT/'engines/native/tools/import_web_session.py'),'--profile',str(profile),'--out',str(candidate)]
+         environment=None
+@@ -114,12 +176,17 @@
+         if proxy:argv+=['--proxy',proxy]
+         if native and sys.platform=='win32':
+             from .win_browser import import_session
+-            import_session(profile,candidate,proxy)
++            try:import_session(profile,candidate,proxy)
++            finally:login_proxy.check_tunnel(tunnel)
+         else:
+             result=subprocess.run(argv,capture_output=True,timeout=120,**({'env':environment} if environment is not None else {}))
+             if result.returncode:raise RuntimeError('Вход ещё не подтверждён. Убедитесь, что ChatGPT открыт после входа, и повторите. Прежняя сессия сохранена.')
+-        if native:install_session(config,candidate,destination)
+-        if change:
++        if native:
++            login_proxy.check_tunnel(tunnel)
++            with promote(profile,canonical,folder) if change else contextlib.nullcontext():
++                if tunnel:install_session(config,candidate,destination,tunnel)
++                else:install_session(config,candidate,destination)
++        elif change:
+             close_profile(canonical)
+             if canonical.exists():
+                 archive=folder/'account-history'/('browser-'+str(time.time_ns()))
+@@ -127,14 +194,13 @@
+             profile.rename(canonical)
+         ui.note('Вход сохранён. Проверку голоса можно запустить через verify.','green')
+     finally:
+-        candidate.unlink(missing_ok=True)
+-        if native and sys.platform=='win32' and not tunnel:
+-            close_profile(profile)
+-        if tunnel:
+-            try:close_profile(profile)
+-            finally:
+-                tunnel.terminate()
+-                with contextlib.suppress(subprocess.TimeoutExpired):tunnel.wait(timeout=5)
++        try:
++            if opened and native and (tunnel or sys.platform=='win32'):close_profile(profile)
++        finally:
++            try:login_proxy.release(tunnel)
++            finally:candidate.unlink(missing_ok=True)
++        if native and change and profile.exists():
++            shutil.rmtree(profile)
+         if bridge_was_running:
+             close_profile(profile)
+             from .runtime import start
+--- a/alisa_cli/app_install.py
++++ b/alisa_cli/app_install.py
+@@ -172,4 +172,9 @@
+     except BaseException:
+         failed.rename(destination)
+         raise
++    if record.get('launcher_backup') and record['platform']=='windows-amd64':
++        command = backup.parent / ('launcher-'+backup.name+'.cmd')
++        if command != Path(record['launcher_backup']) or linked(command):
++            raise RuntimeError('Копия команды запуска изменилась.')
++        os.replace(command, destination.parent / 'alisa.cmd')
+     return {'restored': str(destination), 'failed_preserved': str(failed)}
+--- a/alisa_cli/storage.py
++++ b/alisa_cli/storage.py
+@@ -66,7 +66,7 @@
+         binary=ROOT/'assets/vpn/linux-armv7'/vpn_engine
+         if not binary.exists():raise RuntimeError('VPN-бинарник отсутствует в пакете. Повторно загрузите полный установщик.')
+         entries.append((TOOLS+'/'+vpn_engine,binary.read_bytes(),True))
+-        components.append({'name':'VPN '+('Xray (XHTTP)' if vpn_engine=='xray' else 'sing-box'),
++        components.append({'name':'VPN '+('Xray (gRPC, XHTTP)' if vpn_engine=='xray' else 'sing-box'),
+                            'package_bytes':binary.stat().st_size,'paths':[TOOLS+'/'+vpn_engine]})
+     result=station.text('df -Pk /data; printf "MEM\\n"; awk \'/MemAvailable:/ {print $2}\' /proc/meminfo')
+     free=None;mem=None
+--- a/alisa_cli/ui.py
++++ b/alisa_cli/ui.py
+@@ -304,6 +304,7 @@
+  'enabled':'Включён','voice':'Голос GPT','key_saved':'SSH-ключ сохранён','rss_kib':'Память клиента, КиБ',
+  'voice_ui_opened':'Голосовой интерфейс открыт','direct_connection_selected':'Выбран режим без VPN',
+  'removed':'Программа удалена','reclaimed_bytes':'Освобождено байт','backup':'Копия удалённых файлов'}
++LABELS.update(routes_ready='Маршруты VPN готовы',socks_listening='SOCKS слушает',https_ok='Ответ HTTPS через VPN',rejected='Неподдерживаемые серверы')
+ LABELS.update(vpn_enabled='Используется для GPT',vpn_removed='VLESS удалён',files_updated='Обновлено файлов',files_unchanged='Файлов уже актуально')
+ LABELS.update(current_version='Установленная версия',latest_version='Новая версия',available='Доступно обновление',ask_on_start='Предлагать при запуске',platform='Система')
+ 
+--- a/alisa_cli/updates.py
++++ b/alisa_cli/updates.py
+@@ -19,7 +19,7 @@
+ from . import __version__, app_install, ui
+ from .state import HOME, ROOT, load, write_private
+ 
+-REPOSITORY = 'rison1337/Alisa-ChatGPT-voice-assistant'
++from . import REPOSITORY
+ API = 'https://api.github.com/repos/' + REPOSITORY + '/releases/latest'
+ ASSETS = {'linux-x86_64': ('alisa-voice-linux.tar.gz', 'alisa-voice-linux'),
+           'windows-amd64': ('alisa-voice-windows.zip', 'alisa-voice-windows')}
+--- a/alisa_cli/vless.py
++++ b/alisa_cli/vless.py
+@@ -1,3 +1,4 @@
++from . import grpc
+ import base64,json,re,urllib.request,uuid
+ from urllib.parse import urlsplit,parse_qs,unquote,urlencode,quote
+ 
+@@ -53,7 +54,7 @@
+             if len(sid)>16 or len(sid)%2 or re.search('[^a-fA-F0-9]',sid):raise ValueError('Некорректный Reality short ID')
+             result['tls']['reality']={'enabled':True,'public_key':q['pbk'],'short_id':sid}
+     if transport=='ws':result['transport']={'type':'ws','path':q.get('path') or '/','headers':{'Host':q.get('host') or server}}
+-    elif transport=='grpc':result['transport']={'type':'grpc','service_name':q.get('serviceName','')}
++    elif transport=='grpc':grpc.parse(u,q,result)
+     elif transport=='httpupgrade':result['transport']={'type':'httpupgrade','path':q.get('path') or '/','host':q.get('host') or server}
+     elif transport=='xhttp':
+         mode=q.get('mode') or 'auto'
+@@ -124,6 +125,8 @@
+     if not isinstance(server,str) or re.search(r'[^a-zA-Z0-9.:%_-]',server):raise ValueError('Некорректный адрес сервера')
+     if not isinstance(port,int) or isinstance(port,bool) or not 1<=port<=65535:raise ValueError('Некорректный порт сервера')
+     if not isinstance(identity,str):raise ValueError('Некорректный UUID')
++    if query.get('type')=='grpc' and any(v is not None and not isinstance(v,str) for v in query.values()):
++        raise ValueError(grpc.INVALID)
+     host='['+server+']' if ':' in server else server
+     result=parse_link('vless://'+identity+'@'+host+':'+str(port)+'?'+urlencode({k:v for k,v in query.items() if v is not None}))
+     check_notice(name)
+@@ -144,7 +147,7 @@
+                'sid':tls.get('shortId'),'allowInsecure':str(tls.get('allowInsecure',False)).lower()}
+             if net=='ws':
+                 ws=stream.get('wsSettings',{});q.update(path=ws.get('path'),host=ws.get('headers',{}).get('Host'))
+-            elif net=='grpc':q['serviceName']=stream.get('grpcSettings',{}).get('serviceName')
++            elif net=='grpc':q.update(grpc.xray(item,stream,tls,peer,user))
+             elif net=='httpupgrade':
+                 tr=stream.get('httpupgradeSettings',{});q.update(path=tr.get('path'),host=tr.get('host'))
+             elif net=='xhttp':
+@@ -163,7 +166,7 @@
+        'allowInsecure':str(item.get('skip-cert-verify',False)).lower()}
+     if tr=='ws':
+         ws=item.get('ws-opts',{});q.update(path=ws.get('path'),host=ws.get('headers',{}).get('Host'))
+-    elif tr=='grpc':q['serviceName']=item.get('grpc-opts',{}).get('grpc-service-name')
++    elif tr=='grpc':q.update(grpc.clash(item,reality))
+     if item.get('dialer-proxy'):raise ValueError('Цепочка прокси не поддерживается')
+     return from_fields(item['server'],item['port'],item['uuid'],q,item.get('name',''))
+ 
+@@ -225,13 +228,14 @@
+             try:
+                 if protocol!='vless':result.append(quic_outbound(item,kind))
+                 elif kind=='clash':result.append(clash_outbound(item))
+-                elif 'protocol' in item:result.extend(xray_outbound(item,config.get('remarks') or item.get('tag','')))
++                elif 'protocol' in item:result.extend(list(xray_outbound(item,config.get('remarks') or item.get('tag',''))))
+                 else:
+                     # sing-box JSON: rebuild fields rather than importing routing,
+                     # arbitrary listeners, detours or a direct outbound.
+                     tls=item.get('tls') or {};reality=tls.get('reality') or {};tr=item.get('transport') or {}
+                     if item.get('detour'):raise ValueError('Цепочка прокси не поддерживается')
+                     result.append(from_fields(item['server'],item['server_port'],item['uuid'],{
++                      **(grpc.sing_box(item,tr,tls,reality) if tr.get('type')=='grpc' else {}),
+                       'type':tr.get('type','tcp'),'security':'reality' if reality.get('enabled') else ('tls' if tls.get('enabled') else 'none'),
+                       'flow':item.get('flow'),'sni':tls.get('server_name'),'fp':tls.get('utls',{}).get('fingerprint'),
+                       'pbk':reality.get('public_key'),'sid':reality.get('short_id'),'allowInsecure':str(tls.get('insecure',False)).lower(),
+@@ -301,6 +305,7 @@
+     # outbound used to be, so routes and health checks stay unchanged.
+     items=[];tags=[]
+     for index,item in enumerate(nodes):
++        if item.get('_engine')=='xray':continue
+         node={k:v for k,v in item.items() if not k.startswith('_')}
+         node['tag']='gpt-node-'+str(index)
+         tags.append(node['tag']);items.append(node)
+@@ -317,10 +322,14 @@
+     transport=outbound.get('transport',{});tls=outbound.get('tls',{})
+     stream={'network':'xhttp','security':'reality' if tls.get('reality',{}).get('enabled') else ('tls' if tls.get('enabled') else 'none'),
+             'xhttpSettings':{k:v for k,v in transport.items() if k!='type'}}
++    if transport.get('type')=='grpc':stream=grpc.stream(transport,tls)
++    elif transport.get('type')!='xhttp':raise ValueError('Неизвестный транспорт Xray')
+     if tls.get('enabled'):
+         settings={'serverName':tls.get('server_name'),'fingerprint':tls.get('utls',{}).get('fingerprint','chrome')}
+         if stream['security']=='reality':
++            if tls['reality'].get('spider_x'):settings['spiderX']=tls['reality']['spider_x']
+             settings.update(publicKey=tls['reality']['public_key'],shortId=tls['reality']['short_id'])
++        elif tls.get('alpn'):settings['alpn']=tls['alpn']
+         stream['realitySettings' if stream['security']=='reality' else 'tlsSettings']=settings
+     user={'id':outbound['uuid'],'encryption':'none'}
+     if outbound.get('flow'):user['flow']=outbound['flow']
+--- a/alisa_cli/vpn.py
++++ b/alisa_cli/vpn.py
+@@ -5,6 +5,7 @@
+ from .runtime import TOOLS,NATIVE,status,stop,start,apply_settings
+ from .vless import is_proxy_link,parse_proxy_link,fetch_subscription,core_config,auto_config
+ from .autostart import station_flag
++from . import network, vpn_switch
+ 
+ def select_server(source,index=None,client='standard'):
+     if is_proxy_link(source):servers=[parse_proxy_link(source)];rejected=0
+@@ -27,12 +28,11 @@
+ def configure(config,source,index=None,client='standard',selection=None):
+     if config['mode']!='native':raise ValueError('VLESS в первом этапе поддерживается в нативном режиме')
+     selection=select_server(source,index,client) if selection is None else selection
+-    servers=selection['servers'];rejected=selection['rejected'];selected=selection['selected'];client=selection['client']
++    selected=selection['selected']
+     auto=selection.get('auto')
+     engine='sing-box' if auto else selected.get('_engine','sing-box')
+     value=auto_config(auto) if auto else core_config(selected)
+     # Validate with the exact bundled core before touching the device.
+-    path=HOME/'native/vless.json'
+     if engine=='xray':
+         spec=__import__('importlib.util',fromlist=['spec_from_file_location'])
+         definition=spec.spec_from_file_location('fetch_xray',ROOT/'scripts/fetch_xray.py');module=spec.module_from_spec(definition);definition.loader.exec_module(module)
+@@ -41,9 +41,11 @@
+     core=ROOT/'assets/vpn'/('windows-amd64' if sys.platform=='win32' else 'linux-amd64')/(engine+'.exe' if sys.platform=='win32' else engine)
+     if sys.platform=='win32' and not core.exists():raise RuntimeError('Windows-пакет VPN неполный. Повторите установку CLI.')
+     if core.exists():
+-        with tempfile.TemporaryDirectory(prefix='alisa-vless-') as folder:
++        from .state import private_directory
++        private_directory(HOME/'native')
++        with tempfile.TemporaryDirectory(prefix='.vpn-check-', dir=HOME/'native') as folder:
+             candidate=__import__('pathlib').Path(folder)/'config.json';write_private(candidate,value)
+-            check=subprocess.run([str(core),*(['run','-test'] if engine=='xray' else ['check']),'-c',str(candidate)],capture_output=True)
++            check=subprocess.run([str(core),*(['run','-test'] if engine=='xray' else ['check']),'-c',str(candidate)],capture_output=True,timeout=30)
+         if check.returncode or (engine=='xray' and b'Configuration OK' not in check.stdout+check.stderr):
+             raise RuntimeError(engine+' отклонил конфигурацию VLESS; параметры сервера не поддерживаются')
+     station=Station(config)
+@@ -55,71 +57,23 @@
+         spec=__import__('importlib.util',fromlist=['spec_from_file_location'])
+         definition=spec.spec_from_file_location('fetch_vpn',ROOT/'scripts/fetch_vpn.py');module=spec.module_from_spec(definition);definition.loader.exec_module(module)
+         arm=module.fetch('linux-armv7')
+-    data=arm.read_bytes();digest=hashlib.sha256(data).hexdigest()
+-    current=station.run('sha256sum '+TOOLS+'/'+engine,check=False)
+-    if current.returncode or current.stdout.decode().split()[0]!=digest:
+-        station.put(TOOLS+'/'+engine,data,0o700)
+-    station.put(TOOLS+'/vpn.sh',(ROOT/'station/vpn.sh').read_bytes(),0o700)
+-    candidate=json.dumps(value).encode()
+-    station.put(TOOLS+'/vless-candidate.json',candidate)
+-    station.run(TOOLS+'/'+engine+(' run -test' if engine=='xray' else ' check')+' -c '+TOOLS+'/vless-candidate.json')
+-    previous=station.run('cat '+TOOLS+'/vless.json',check=False)
+-    previous_engine=station.run('cat '+TOOLS+'/vpn-engine',check=False)
+-    before=copy.deepcopy(config)
+-    same=False
+-    try:same=previous.returncode==0 and json.loads(previous.stdout)==value and previous_engine.stdout.decode().strip()==engine and config['vpn'].get('enabled',False)
+-    except (ValueError,UnicodeError):pass
+-    if same:
+-        station.run('rm -f '+TOOLS+'/vless-candidate.json')
+-        write_private(path,value);write_private(HOME/'native/servers.json',servers)
+-        if not is_proxy_link(source):write_private(HOME/'native/subscription.txt',source.strip().encode())
+-        else:(HOME/'native/subscription.txt').unlink(missing_ok=True)
+-        config['vpn'].update(client=client,engine=engine);save(config)
+-        return {'configured':True,'servers_available':len(servers),'rejected':rejected,'engine':engine,
+-                'message':'Этот сервер уже настроен. Файлы проверены; перезапуск GPT и VPN не потребовался.'}
+-    was_running=status(config).get('agent_connected',False)
+-    vpn_running=station.run(TOOLS+'/vpn.sh status',check=False).returncode==0
+-    try:
+-        if was_running:stop(config)
+-        if vpn_running:station.run(TOOLS+'/vpn.sh stop')
+-        station.run('mv '+TOOLS+'/vless-candidate.json '+TOOLS+'/vless.json')
+-        station.put(TOOLS+'/vpn-engine',(engine+'\n').encode())
+-        config['vpn'].update({'enabled':True,'required':True})
+-        apply_settings(config)
+-        if vpn_running:station.run(TOOLS+'/vpn.sh start')
+-        if was_running:station.run(NATIVE+'/run.sh start')
+-        write_private(path,value)
+-        write_private(HOME/'native/servers.json',servers)
+-        if not is_proxy_link(source):write_private(HOME/'native/subscription.txt',source.strip().encode())
+-        else:(HOME/'native/subscription.txt').unlink(missing_ok=True)
+-        config['vpn'].update(client=client,engine=engine);save(config)
+-    except BaseException:
+-        station.run(TOOLS+'/vpn.sh stop',check=False)
+-        if previous.returncode==0:station.put(TOOLS+'/vless.json',previous.stdout)
+-        else:station.run('rm -f '+TOOLS+'/vless.json',check=False)
+-        if previous_engine.returncode==0:station.put(TOOLS+'/vpn-engine',previous_engine.stdout)
+-        else:station.run('rm -f '+TOOLS+'/vpn-engine',check=False)
+-        config.clear();config.update(before);apply_settings(config);save(config)
+-        if vpn_running:station.run(TOOLS+'/vpn.sh start',check=False)
+-        if was_running:station.run(NATIVE+'/run.sh start',check=False)
+-        raise
+-    finally:station.run('rm -f '+TOOLS+'/vless-candidate.json',check=False)
+-    # Keep one VPN binary on the small persistent volume. The other pinned
+-    # binary remains available in the installer if the user changes transport.
+-    unused='sing-box' if engine=='xray' else 'xray'
+-    station.run('rm -f '+TOOLS+'/'+unused,check=False)
+-    return {'configured':True,'servers_available':len(servers),'rejected':rejected,'started':vpn_running,'engine':engine}
++    return vpn_switch.activate(sys.modules[__name__],station,config,engine,arm,value,selection,source)
+ 
+ def operate(config,action):
+     station=Station(config)
+     if action=='status':
+         configured=station.run('test -s '+TOOLS+'/vless.json',check=False).returncode==0
+         return {'configured':configured,'vpn_enabled':config['vpn'].get('enabled',False),
+-                'running':station.run(TOOLS+'/vpn.sh status',check=False).returncode==0,'autostart':config['vpn'].get('autostart',False)}
++                **network.vpn_health(station),'autostart':config['vpn'].get('autostart',False)}
+     if action in ['start','stop']:
+         if action=='start' and not config['vpn'].get('enabled'):raise RuntimeError('Сначала настройте VLESS: vpn configure')
+-        station.run(TOOLS+'/vpn.sh '+action)
+-        return operate(config,'status')
++        action_result=station.run(TOOLS+'/vpn.sh '+action,timeout=40,check=action=='stop')
++        report=operate(config,'status')
++        if action=='start' and action_result.returncode:
++            raise RuntimeError('Запуск VPN не завершился. '+report['message'])
++        if action=='start' and not report['https_ok']:
++            raise RuntimeError(report['message']+' Прямой выход GPT запрещён.')
++        return report
+     if action=='disable':
+         station.run(TOOLS+'/vpn.sh stop',check=False)
+         was_running=status(config).get('agent_connected',False)
+--- a/alisa_cli/win_browser.py
++++ b/alisa_cli/win_browser.py
+@@ -6,6 +6,8 @@
+ import base64,contextlib,ctypes,json,os,re,subprocess,time,urllib.parse
+ from pathlib import Path
+ from .windows import browser,browser_user_agent,private_directory,process_options
++
++from .win_process import BrowserJob, profile_free
+ 
+ _processes={}
+ 
+@@ -72,21 +74,22 @@
+ 
+ def close_profile(profile):
+     key=str(Path(profile).resolve());process=_processes.get(key)
+-    if process is None or process.poll() is not None:return
+-    from ctypes import wintypes as w
+-    user=ctypes.WinDLL('user32');user.PostMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM]
+-    for window,_ in windows_for_pid(process.pid):user.PostMessageW(window,0x10,0,0)
+-    try:process.wait(timeout=8)
+-    except subprocess.TimeoutExpired:
+-        # The PID comes from our live Popen handle, never from a process-name scan.
+-        subprocess.run(['taskkill.exe','/PID',str(process.pid),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10,**process_options())
+-        try:process.wait(timeout=5)
+-        except subprocess.TimeoutExpired:raise RuntimeError('Отдельный браузер входа ещё работает. Закройте это окно и повторите.') from None
+-    _processes.pop(key,None)
++    if process is None:return
++    try:
++        if process.poll() is None:
++            from ctypes import wintypes as w
++            user=ctypes.WinDLL('user32');user.PostMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM]
++            for window,_ in windows_for_pid(process.pid):user.PostMessageW(window,0x10,0,0)
++            with contextlib.suppress(subprocess.TimeoutExpired):process.wait(timeout=8)
++    finally:
++        process.terminate()
++        _processes.pop(key,None)
++
+ 
+ def open_window(profile,proxy=None):
+     profile=Path(profile).resolve();key=str(profile)
+-    if profile_pid(profile):return profile_pid(profile)
++    if profile_pid(profile):raise RuntimeError('Отдельный профиль уже занят.')
++    profile_free(profile)
+     executable=browser()
+     if not executable:raise RuntimeError('Для входа нужен Google Chrome или Microsoft Edge.')
+     private_directory(profile)
+@@ -96,10 +99,14 @@
+     identity=browser_user_agent(executable)
+     if identity:args.append('--user-agent='+identity)
+     if proxy:args.append('--proxy-server='+proxy)
+-    process=subprocess.Popen(args+['https://chatgpt.com/auth/login'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+-    _processes[key]=process;time.sleep(.3)
+-    if process.poll() is not None:raise RuntimeError('Окно входа не открылось. Проверьте, не занят ли отдельный профиль браузера.')
+-    return process.pid
++    process=BrowserJob(args+['https://chatgpt.com/auth/login'],windows_for_pid)
++    _processes[key]=process
++    for _ in range(50):
++        if process.poll() is not None:break
++        if process.pid:return process.pid
++        time.sleep(.1)
++    close_profile(profile)
++    raise RuntimeError('Окно входа не открылось. Проверьте, не занят ли отдельный профиль браузера.')
+ 
+ def endpoint(profile,started):
+     path=Path(profile)/'DevToolsActivePort'
+@@ -161,6 +168,7 @@
+     profile=Path(profile).resolve();executable=browser()
+     if profile_pid(profile):raise RuntimeError('Сначала закройте отдельное окно входа.')
+     if not executable:raise RuntimeError('Chrome или Edge не найден.')
++    profile_free(profile)
+     (profile/'DevToolsActivePort').unlink(missing_ok=True)
+     args=[str(executable),'--user-data-dir='+str(profile),'--headless=new',
+           '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',
+@@ -169,7 +177,7 @@
+     identity=browser_user_agent(executable)
+     if identity:args.append('--user-agent='+identity)
+     if proxy:args.append('--proxy-server='+proxy)
+-    process=subprocess.Popen(args+['https://chatgpt.com/'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**process_options())
++    process=BrowserJob(args+['https://chatgpt.com/'],windows_for_pid)
+     _processes[str(profile)]=process;connection=None;started=time.time()
+     try:
+         for _ in range(120):
+@@ -205,10 +213,9 @@
+         if connection:
+             with contextlib.suppress(Exception):connection.call('Browser.close')
+             with contextlib.suppress(Exception):connection.close()
+-        if process.poll() is None:
+-            try:process.wait(timeout=6)
+-            except subprocess.TimeoutExpired:
+-                process.terminate()
+-                with contextlib.suppress(subprocess.TimeoutExpired):process.wait(timeout=5)
++        try:
++            with contextlib.suppress(subprocess.TimeoutExpired):process.wait(timeout=6)
++        finally:
++            process.terminate()
+         _processes.pop(str(profile),None)
+         (profile/'DevToolsActivePort').unlink(missing_ok=True)
+--- a/alisa_cli/windows.py
++++ b/alisa_cli/windows.py
+@@ -58,7 +58,17 @@
+ def private_directory(path):
+     """Protect only an application-owned directory, using the current user's SID."""
+     from ctypes import wintypes as w
+-    path=Path(path);path.mkdir(parents=True,exist_ok=True)
++    from .win_access import safe_path
++    path=Path(path)
++    if safe_path(path):
++        # Existing ACLs are diagnosed by the installer, never silently rewritten.
++        from .win_access import Security, private_acl, REPAIR
++        security=Security()
++        if not private_acl(security.read(path),security.sid,True):
++            raise RuntimeError(f'Проверьте права доступа к {path}. {REPAIR}')
++        return
++    path.mkdir(parents=True,exist_ok=True)
++    safe_path(path)
+     adv=ctypes.WinDLL('advapi32',use_last_error=True);kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+     kernel.GetCurrentProcess.restype=w.HANDLE
+     adv.OpenProcessToken.argtypes=[w.HANDLE,w.DWORD,ctypes.POINTER(w.HANDLE)]
+--- a/alisa_cli/winssh.py
++++ b/alisa_cli/winssh.py
+@@ -193,35 +193,99 @@
+     def terminate(self):self.channel.close();self.client.close()
+ 
+ class Forward:
+-    def __init__(self,config,port):
+-        self.client=connect(config);self.stop=threading.Event();self.workers=[]
+-        self.server=socket.socket();self.server.bind(('127.0.0.1',port));self.server.listen();self.server.settimeout(.2)
+-        self.thread=threading.Thread(target=self.accept,daemon=True);self.thread.start()
++    def __init__(self, config, port):
++        self.stop = threading.Event()
++        self.workers = set()
++        self.lock = threading.Lock()
++        self.client = connect(config)
++        self.server = None
++        try:
++            self.server = socket.socket()
++            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
++                self.server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
++            self.server.bind(('127.0.0.1', port))
++            self.port = self.server.getsockname()[1]
++            self.server.listen()
++            self.server.settimeout(.2)
++            self.thread = threading.Thread(target=self.accept, daemon=True)
++            self.thread.start()
++        except BaseException as error:
++            self.terminate()
++            if isinstance(error, OSError):
++                raise RuntimeError('Локальный порт для входа занят или недоступен.') from None
++            raise
++
++    def preflight(self):
++        from .login_proxy import greet
++        try:
++            with self.channel(self.server.getsockname()) as channel:
++                greet(channel)
++        except library().ChannelException as error:
++            if error.code == 1:
++                raise RuntimeError('Сервер SSH запрещает local forwarding (direct-tcpip).') from None
++            if error.code == 2:
++                raise RuntimeError('SSH не смог подключиться к SOCKS Станции на порту 18081.') from None
++            raise RuntimeError('Сервер отклонил канал SSH.') from None
++        except (library().SSHException, EOFError, OSError):
++            raise RuntimeError('Не удалось проверить SSH-канал до SOCKS Станции.') from None
++
++    def channel(self, address):
++        transport = self.client.get_transport()
++        if self.stop.is_set() or transport is None or not transport.is_active():
++            raise EOFError('SSH')
++        channel = transport.open_channel(
++            'direct-tcpip', ('127.0.0.1', 18081), address, timeout=8)
++        channel.settimeout(8)
++        return channel
++
+     def accept(self):
+         while not self.stop.is_set():
+-            try:connection,address=self.server.accept()
+-            except socket.timeout:continue
+-            except OSError:break
+-            worker=threading.Thread(target=self.relay,args=(connection,address),daemon=True);self.workers.append(worker);worker.start()
+-    def relay(self,connection,address):
+-        channel=None
++            try:
++                connection, address = self.server.accept()
++            except socket.timeout:
++                continue
++            except OSError:
++                break
++            connection.settimeout(8)
++            worker = threading.Thread(target=self.relay, args=(connection, address), daemon=True)
++            with self.lock:
++                self.workers.add(worker)
++            worker.start()
++
++    def relay(self, connection, address):
+         try:
+-            channel=self.client.get_transport().open_channel('direct-tcpip',('127.0.0.1',18081),address,timeout=8)
+-            while not self.stop.is_set():
+-                ready,_,_=select.select([connection,channel],[],[],.2)
+-                for source in ready:
+-                    data=source.recv(65536)
+-                    if not data:return
+-                    (channel if source is connection else connection).sendall(data)
+-        except (OSError,EOFError,library().SSHException):pass
++            with connection, self.channel(address) as channel:
++                while not self.stop.is_set():
++                    ready, _, _ = select.select([connection, channel], [], [], .2)
++                    for source in ready:
++                        data = source.recv(65536)
++                        if not data:
++                            return
++                        (channel if source is connection else connection).sendall(data)
++        except (OSError, EOFError, ValueError, library().SSHException):
++            pass
+         finally:
+-            connection.close()
+-            if channel:channel.close()
++            with self.lock:
++                self.workers.discard(threading.current_thread())
++
+     def poll(self):
+-        transport=self.client.get_transport()
+-        return None if not self.stop.is_set() and transport is not None and transport.is_active() else 1
+-    def terminate(self):self.stop.set();self.server.close();self.client.close()
+-    def wait(self,timeout=5):
++        transport = self.client.get_transport()
++        return None if (not self.stop.is_set() and self.thread.is_alive()
++                        and transport is not None and transport.is_active()) else 1
++
++    def terminate(self):
++        self.stop.set()
++        if self.server is not None:
++            self.server.close()
++        self.client.close()
++
++    def wait(self, timeout=10):
++        deadline = time.monotonic() + timeout
+         self.thread.join(timeout)
+-        for worker in self.workers:worker.join(.3)
++        with self.lock:
++            pending = list(self.workers)
++        for worker in pending:
++            worker.join(max(0, deadline - time.monotonic()))
++        if self.thread.is_alive() or any(worker.is_alive() for worker in pending):
++            raise RuntimeError('Не удалось завершить потоки SSH-туннеля.')
+         return 0
+--- a/scripts/update_worker.py
++++ b/scripts/update_worker.py
+@@ -64,6 +64,9 @@
+ 
+ 
+ def _apply(job_path):
++    if os.name == 'nt':
++        from alisa_cli.win_access import profile_base
++        profile_base()
+     job_path = Path(job_path).resolve()
+     job = json.loads(job_path.read_text(encoding='utf-8'))
+     root, payload = Path(job['current_root']), Path(job['payload'])
+--- a/station/vpn.sh
++++ b/station/vpn.sh
+@@ -115,7 +115,14 @@
+     ;;
+ stop)
+     /data/opt/alisa-standalone/bin/alisa-standalone close >/dev/null 2>&1 || true
+-    if owned; then kill "$task_pid"; fi
++    if owned; then
++        kill "$task_pid"
++        task_wait=0
++        while owned; do
++            [ "$task_wait" -lt 50 ] || exit 1
++            sleep .1; task_wait=$((task_wait+1))
++        done
++    fi
+     rm -f "$PID"
+     ip route del default dev alisa-gpt table "$TABLE" metric 10 2>/dev/null || true
+     ip -6 route del default dev alisa-gpt table "$TABLE" metric 10 2>/dev/null || true
+--- a/windows/install.py
++++ b/windows/install.py
+@@ -4,19 +4,21 @@
+ ROOT=Path(__file__).resolve().parents[1]
+ sys.path.insert(0,str(ROOT))
+ from alisa_cli.windows import private_directory
+-from alisa_cli import app_install
++from alisa_cli import app_install, win_access
+ PACKAGE='alisa-voice-windows-native'
+ 
+ def install_launcher(base):
+     # A waiting interpreter inside app would keep its Windows DLLs locked.
+     files={name:(ROOT/'windows'/name).read_bytes() for name in ('launcher.py','credential_broker.py')}
++    files['win_access.py']=(ROOT/'alisa_cli/win_access.py').read_bytes()
+     for path in (ROOT/'windows/runtime').iterdir():
+         if path.is_file():files['runtime/'+path.name]=path.read_bytes()
+     files['runtime/python313._pth']=b'python313.zip\n.\n..\n'
+     identity=hashlib.sha256()
+     for name,data in sorted(files.items()):
+         identity.update(name.encode()+b'\0'+hashlib.sha256(data).digest())
+-    folder=base/'launchers';private_directory(folder)
++    folder=base/'launchers'
++    if not folder.exists():private_directory(folder)
+     destination=folder/identity.hexdigest()[:20]
+     if destination.exists() and not all((destination/name).is_file() and (destination/name).read_bytes()==data for name,data in files.items()):
+         # Keep modified/unknown files and never overwrite a running runtime.
+@@ -43,6 +45,7 @@
+ def main():
+     parser=argparse.ArgumentParser(description='Alisa Voice: Windows, нативный режим')
+     parser.add_argument('--check-only',action='store_true');parser.add_argument('--no-run',action='store_true')
++    parser.add_argument('--repair-acl',action='store_true')
+     parser.add_argument('--record',type=Path,help=argparse.SUPPRESS)
+     args,forwarded=parser.parse_known_args()
+     if sys.platform!='win32':raise RuntimeError('Этот установщик запускается в Windows 10/11 x64.')
+@@ -50,26 +53,53 @@
+     manifest=validate(ROOT)
+     if args.check_only:
+         print('Пакет цел: '+str(len(manifest['files']))+' файлов. Колонка и данные пользователя не изменены.');return 0
+-    base=Path(os.environ.get('LOCALAPPDATA',Path.home()/'AppData/Local'))/'AlisaVoice'
+-    destination=base/'app';private_directory(base)
++    base=win_access.profile_base()
++    destination=base/'app'
++    win_access.preflight(base,private_directory,args.repair_acl)
++    if args.repair_acl:
++        print('Проверка прав завершена. Запустите START-WINDOWS.cmd без параметров.')
++        return 0
+     launcher=base/'alisa.cmd'
+     if launcher.exists() and 'ALISA_VOICE_WINDOWS' not in launcher.read_text(encoding='utf-8'):raise RuntimeError('Команда запуска занята другим файлом.')
+     record={'destination':str(destination),'backup':None,'platform':'windows-amd64','version':manifest.get('version')}
+     def current():
+         try:return owned(destination) and validate(destination)==manifest
+         except (OSError,ValueError,RuntimeError):return False
+-    if destination.resolve()!=ROOT and not current():
+-        print('Устанавливаю программу текущему пользователю…',flush=True)
+-        record=app_install.replace(ROOT,destination,'windows-amd64',record_path=args.record)
+-    launcher_text,supervisor=install_launcher(base)
+-    if not launcher.exists() or launcher.read_text(encoding='utf-8')!=launcher_text:
+-        launcher.write_text(launcher_text,encoding='utf-8',newline='\r\n')
++    previous=launcher.read_bytes() if launcher.exists() else None
++    changed=False
++    try:
++        if destination.absolute()!=ROOT and not current():
++            print('Устанавливаю программу текущему пользователю…',flush=True)
++            if destination.exists():win_access.snapshot(base)
++            record=app_install.replace(ROOT,destination,'windows-amd64')
++            changed=True
++        launcher_text,supervisor=install_launcher(base)
++        if record.get('backup') and previous is not None:
++            backup=base/('launcher-'+Path(record['backup']).name+'.cmd')
++            with backup.open('xb') as copy:copy.write(previous)
++            record['launcher_backup']=str(backup)
++        if previous is None or launcher.read_text(encoding='utf-8')!=launcher_text:
++            win_access.write_launcher(base,launcher_text)
++        win_access.smoke(base,manifest.get('version'))
++        if args.record:app_install.private_json(args.record,record)
++    except BaseException as error:
++        try:
++            if changed and record.get('backup'):app_install.rollback(record)
++            elif changed:destination.rename(base/('app.failed-'+str(time.time_ns())))
++            if previous is None:launcher.unlink(missing_ok=True)
++            elif not launcher.exists() or launcher.read_bytes()!=previous:
++                win_access.write_launcher(base,previous.decode('utf-8').replace('\r\n','\n'))
++        except Exception:
++            raise RuntimeError(f'{error} Откат не подтверждён. Сохраните папки app.previous и state.') from None
++        if isinstance(error, PermissionError):error=RuntimeError(f'{error} {win_access.REPAIR}')
++        raise RuntimeError(f'{error} Замена отменена. Прежняя установка и состояние сохранены.') from None
+     print('Установлено: '+str(destination));print('Настройки и входы: '+str(base/'state'))
+-    if args.record:app_install.private_json(args.record,record)
+     if args.no_run:return 0
+     return subprocess.call([str(supervisor/'runtime/python.exe'),'-B','-X','utf8',str(supervisor/'launcher.py'),*forwarded],cwd=base)
+ 
+ if __name__=='__main__':
+     try:raise SystemExit(main())
++    except PermissionError as error:
++        print('Нет доступа к',error.filename,win_access.REPAIR,file=sys.stderr);raise SystemExit(1)
+     except (OSError,ValueError,KeyError,RuntimeError) as error:
+         print('Установка остановлена: '+str(error),file=sys.stderr);raise SystemExit(1)
+--- a/windows/launcher.py
++++ b/windows/launcher.py
+@@ -10,6 +10,7 @@
+ import sys
+ import tempfile
+ from credential_broker import session,ENVIRONMENT
++from win_access import profile_base, check_files, REPAIR
+ 
+ HANDOFF = 'ALISA_WINDOWS_HANDOFF'
+ SCHEDULED = 75
+@@ -29,6 +30,9 @@
+ 
+ def main():
+     base = Path(__file__).resolve().parents[2]
++    if profile_base() != base:
++        raise RuntimeError('Запустите alisa.cmd из своего профиля Windows.')
++    check_files(base)
+     app = base / 'app'
+     arguments = sys.argv[1:]
+     initial_device=None
+@@ -93,6 +97,12 @@
+ if __name__ == '__main__':
+     try:
+         raise SystemExit(main())
++    except PermissionError as error:
++        print('Нет доступа к', error.filename, REPAIR, file=sys.stderr)
++        raise SystemExit(1)
++    except RuntimeError as error:
++        print(error, file=sys.stderr)
++        raise SystemExit(1)
+     except (OSError, ValueError, KeyError, TypeError):
+         print('Не удалось продолжить запуск или обновление Alisa Voice.', file=sys.stderr)
+         raise SystemExit(1)
